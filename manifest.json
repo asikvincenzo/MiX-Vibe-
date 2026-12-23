@@ -1,0 +1,13 @@
+{
+  "name": "MiX SongVibe",
+  "short_name": "SongVibe",
+  "description": "MiX SongVibe - songs app",
+  "start_url": "https://YOURBLOG.blogspot.com/",
+  "scope": "https://YOURBLOG.blogspot.com/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {"src": "https://asikvincenzo.github.io/MiX-Vibe-/icon.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
