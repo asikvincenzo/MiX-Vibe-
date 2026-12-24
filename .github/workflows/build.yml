@@ -1,0 +1,212 @@
+name: Build SongVibe APK
+on: [workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build
+        run: |
+          mkdir -p app/src/main/java/com/mixsongvibe/player app/src/main/res/drawable
+          curl -fsSL https://asikvincenzo.github.io/MiX-Vibe-/icon.png -o app/src/main/res/drawable/icon.png
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          echo "android.useAndroidX=true" > gradle.properties
+
+          cat > build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application' version '8.5.2' apply false
+            id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+          android {
+            namespace 'com.mixsongvibe.player'
+            compileSdk 34
+            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+            implementation 'androidx.media3:media3-exoplayer:1.4.1'
+            implementation 'androidx.media3:media3-session:1.4.1'
+            implementation 'androidx.media3:media3-ui:1.4.1'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+            <application android:label="SongVibe" android:icon="@drawable/icon"
+                android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".PlayerService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+                <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/mixsongvibe/player/PlayerService.kt <<'EOF'
+          package com.mixsongvibe.player
+
+          import androidx.media3.common.AudioAttributes
+          import androidx.media3.common.C
+          import androidx.media3.common.MediaItem
+          import androidx.media3.exoplayer.ExoPlayer
+          import androidx.media3.session.MediaSession
+          import androidx.media3.session.MediaSessionService
+          import com.google.common.util.concurrent.Futures
+          import com.google.common.util.concurrent.ListenableFuture
+
+          class PlayerService : MediaSessionService() {
+              private var session: MediaSession? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  val player = ExoPlayer.Builder(this)
+                      .setAudioAttributes(AudioAttributes.DEFAULT, true)
+                      .setHandleAudioBecomingNoisy(true)
+                      .setWakeMode(C.WAKE_MODE_NETWORK)
+                      .build()
+                  session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+                      override fun onAddMediaItems(
+                          mediaSession: MediaSession,
+                          controller: MediaSession.ControllerInfo,
+                          mediaItems: MutableList<MediaItem>
+                      ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(
+                          mediaItems.map { it.buildUpon().setUri(it.requestMetadata.mediaUri).build() }.toMutableList()
+                      )
+                  }).build()
+              }
+
+              override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+              override fun onDestroy() {
+                  session?.run { player.release(); release() }
+                  session = null
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/mixsongvibe/player/MainActivity.kt <<'EOF'
+          package com.mixsongvibe.player
+
+          import android.app.Activity
+          import android.content.ComponentName
+          import android.net.Uri
+          import android.os.Bundle
+          import android.widget.ArrayAdapter
+          import android.widget.LinearLayout
+          import android.widget.ListView
+          import android.widget.Toast
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.MediaMetadata
+          import androidx.media3.session.MediaController
+          import androidx.media3.session.SessionToken
+          import androidx.media3.ui.PlayerControlView
+          import org.json.JSONObject
+          import java.net.URL
+          import kotlin.concurrent.thread
+
+          class MainActivity : Activity() {
+              private var player: MediaController? = null
+              private var songs = listOf<MediaItem>()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val list = ListView(this)
+                  val controls = PlayerControlView(this)
+                  controls.showTimeoutMs = 0
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.fitsSystemWindows = true
+                  root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+                  root.addView(controls, LinearLayout.LayoutParams(-1, -2))
+                  setContentView(root)
+
+                  val token = SessionToken(this, ComponentName(this, PlayerService::class.java))
+                  val future = MediaController.Builder(this, token).buildAsync()
+                  future.addListener({
+                      player = future.get()
+                      controls.player = player
+                      controls.show()
+                  }, { task -> runOnUiThread(task) })
+
+                  list.setOnItemClickListener { _, _, position, _ ->
+                      player?.run { setMediaItems(songs, position, 0L); prepare(); play() }
+                  }
+
+                  thread {
+                      try {
+                          val found = loadSongs()
+                          runOnUiThread {
+                              songs = found
+                              list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                                  found.map { it.mediaMetadata.title.toString() })
+                              if (found.isEmpty()) toast("Koi MP3 link nahi mila")
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread { toast("Gaane load nahi hue: " + e.message) }
+                      }
+                  }
+              }
+
+              private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+              private fun loadSongs(): List<MediaItem> {
+                  val json = URL("https://mixsongvibe.blogspot.com/feeds/posts/default?alt=json&max-results=150").readText()
+                  val entries = JSONObject(json).getJSONObject("feed").optJSONArray("entry") ?: return emptyList()
+                  val link = Regex("""https?://[^"'<>\s]+\.(mp3|m4a)""", RegexOption.IGNORE_CASE)
+                  val result = mutableListOf<MediaItem>()
+                  for (i in 0 until entries.length()) {
+                      val post = entries.getJSONObject(i)
+                      val html = post.optJSONObject("content")?.optString("\$t") ?: continue
+                      val url = link.find(html)?.value?.replace("&amp;", "&") ?: continue
+                      val title = post.getJSONObject("title").getString("\$t")
+                      result.add(MediaItem.Builder()
+                          .setMediaId(url)
+                          .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(url)).build())
+                          .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist("MiX SongVibe").build())
+                          .build())
+                  }
+                  return result
+              }
+
+              @Deprecated("Back par app band nahi, peeche chala jata hai")
+              override fun onBackPressed() { moveTaskToBack(true) }
+
+              override fun onDestroy() {
+                  player?.release()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SongVibe-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
