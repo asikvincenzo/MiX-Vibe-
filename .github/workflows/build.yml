@@ -36,7 +36,7 @@ jobs:
           android {
             namespace 'com.mixsongvibe.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 8; versionName '1.0' }
+            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 9; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -208,7 +208,16 @@ jobs:
               }
 
               @JavascriptInterface
-              fun resume() = runOnUiThread { player?.run { if (playbackState == 4) seekTo(0L); play() } }
+              fun resumeFrom(json: String, index: Int, ms: Int) = runOnUiThread {
+                  val p = player
+                  if (p != null && !p.isConnected) recreate()
+                  else if (p != null) {
+                      if (p.mediaItemCount == 0) load(json, index, ms.toLong())
+                      if (p.playbackState == 1) p.prepare()
+                      if (p.playbackState == 4) p.seekTo(0L)
+                      p.play()
+                  }
+              }
 
               @JavascriptInterface
               fun pause() = runOnUiThread { player?.pause() }
@@ -224,7 +233,8 @@ jobs:
 
               @JavascriptInterface
               fun restore(json: String, index: Int, ms: Int) = runOnUiThread {
-                  if (feedDone && player?.mediaItemCount == 0) load(json, index, ms.toLong())
+                  if (player?.mediaItemCount == 0) { if (feedDone) load(json, index, ms.toLong()) }
+                  else if (player?.playbackState == 1) player?.prepare()
               }
 
               private fun load(json: String, index: Int, ms: Long): Boolean {
