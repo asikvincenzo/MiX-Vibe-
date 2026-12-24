@@ -36,7 +36,7 @@ jobs:
           android {
             namespace 'com.mixsongvibe.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 2; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -115,12 +115,19 @@ jobs:
           package com.mixsongvibe.player
 
           import android.app.Activity
+          import org.json.JSONArray
+          import androidx.media3.common.Player
+          import android.widget.TextView
+          import android.webkit.WebViewClient
+          import android.webkit.WebView
+          import android.webkit.WebResourceRequest
+          import android.webkit.JavascriptInterface
+          import android.view.View
+          import android.content.Intent
           import android.content.ComponentName
           import android.net.Uri
           import android.os.Bundle
-          import android.widget.ArrayAdapter
           import android.widget.LinearLayout
-          import android.widget.ListView
           import android.widget.Toast
           import androidx.media3.common.MediaItem
           import androidx.media3.common.MediaMetadata
@@ -133,73 +140,110 @@ jobs:
 
           class MainActivity : Activity() {
               private var player: MediaController? = null
-              private var songs = listOf<MediaItem>()
+              @Volatile private var feed = mapOf<String, String>()
+              private lateinit var web: WebView
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val list = ListView(this)
+                  web = WebView(this)
+                  val now = TextView(this)
+                  now.setPadding(32, 16, 32, 0)
+                  now.maxLines = 1
                   val controls = PlayerControlView(this)
                   controls.showTimeoutMs = 0
+                  val bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.VERTICAL
+                  bar.visibility = View.GONE
+                  bar.addView(now)
+                  bar.addView(controls)
                   val root = LinearLayout(this)
                   root.orientation = LinearLayout.VERTICAL
                   root.fitsSystemWindows = true
-                  root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-                  root.addView(controls, LinearLayout.LayoutParams(-1, -2))
+                  root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+                  root.addView(bar, LinearLayout.LayoutParams(-1, -2))
                   setContentView(root)
+
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.addJavascriptInterface(this, "AsikApp")
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                          if (request.url.host?.startsWith("mixsongvibe.") == true) return false
+                          try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (e: Exception) {}
+                          return true
+                      }
+                  }
 
                   val token = SessionToken(this, ComponentName(this, PlayerService::class.java))
                   val future = MediaController.Builder(this, token).buildAsync()
                   future.addListener({
-                      player = future.get()
-                      controls.player = player
-                      controls.show()
+                      val c = future.get()
+                      player = c
+                      controls.player = c
+                      fun show() {
+                          val title = c.currentMediaItem?.mediaMetadata?.title
+                          bar.visibility = if (title == null) View.GONE else View.VISIBLE
+                          now.text = title
+                          controls.show()
+                      }
+                      c.addListener(object : Player.Listener {
+                          override fun onEvents(p: Player, events: Player.Events) = show()
+                      })
+                      show()
                   }, { task -> runOnUiThread(task) })
 
-                  list.setOnItemClickListener { _, _, position, _ ->
-                      player?.run { setMediaItems(songs, position, 0L); prepare(); play() }
-                  }
-
                   thread {
-                      try {
-                          val found = loadSongs()
-                          runOnUiThread {
-                              songs = found
-                              list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
-                                  found.map { it.mediaMetadata.title.toString() })
-                              if (found.isEmpty()) toast("Koi MP3 link nahi mila")
-                          }
-                      } catch (e: Exception) {
-                          runOnUiThread { toast("Gaane load nahi hue: " + e.message) }
-                      }
+                      try { feed = loadFeed() } catch (e: Exception) {}
+                      runOnUiThread { web.loadUrl("https://mixsongvibe.blogspot.com/") }
                   }
               }
 
-              private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+              private fun key(url: String) = Uri.parse(url).path ?: url
 
-              private fun loadSongs(): List<MediaItem> {
+              private fun loadFeed(): Map<String, String> {
                   val json = URL("https://mixsongvibe.blogspot.com/feeds/posts/default?alt=json&max-results=150").readText()
-                  val entries = JSONObject(json).getJSONObject("feed").optJSONArray("entry") ?: return emptyList()
+                  val entries = JSONObject(json).getJSONObject("feed").optJSONArray("entry") ?: return emptyMap()
                   val link = Regex("""https?://[^"'<>\s]+\.(mp3|m4a)""", RegexOption.IGNORE_CASE)
-                  val result = mutableListOf<MediaItem>()
+                  val result = mutableMapOf<String, String>()
                   for (i in 0 until entries.length()) {
                       val post = entries.getJSONObject(i)
-                      val html = post.optJSONObject("content")?.optString("\$t") ?: continue
-                      val url = link.find(html)?.value?.replace("&amp;", "&") ?: continue
-                      val title = post.getJSONObject("title").getString("\$t")
-                      result.add(MediaItem.Builder()
-                          .setMediaId(url)
-                          .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(url)).build())
-                          .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist("MiX SongVibe").build())
-                          .build())
+                      val mp3 = link.find(post.optJSONObject("content")?.optString("\$t") ?: continue)?.value ?: continue
+                      val links = post.getJSONArray("link")
+                      for (j in 0 until links.length()) {
+                          val l = links.getJSONObject(j)
+                          if (l.optString("rel") == "alternate") result[key(l.getString("href"))] = mp3.replace("&amp;", "&")
+                      }
                   }
                   return result
               }
 
-              @Deprecated("Back par app band nahi, peeche chala jata hai")
-              override fun onBackPressed() { moveTaskToBack(true) }
+              @JavascriptInterface
+              fun play(json: String, index: Int) = runOnUiThread {
+                  val queue = JSONArray(json)
+                  val items = mutableListOf<MediaItem>()
+                  var start = 0
+                  var found = false
+                  for (i in 0 until queue.length()) {
+                      val song = queue.getJSONObject(i)
+                      val src = song.optString("src").ifEmpty { feed[key(song.optString("url"))] ?: "" }
+                      if (!src.startsWith("http")) continue
+                      if (i == index) { start = items.size; found = true }
+                      items.add(MediaItem.Builder()
+                          .setMediaId(src)
+                          .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(src)).build())
+                          .setMediaMetadata(MediaMetadata.Builder().setTitle(song.optString("title")).setArtist("MiX SongVibe").build())
+                          .build())
+                  }
+                  if (!found) Toast.makeText(this, "Is gaane ka MP3 link nahi mila", Toast.LENGTH_LONG).show()
+                  else player?.run { setMediaItems(items, start, 0L); prepare(); play() }
+              }
+
+              @Deprecated("Back par website me peeche, warna app background me")
+              override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
 
               override fun onDestroy() {
                   player?.release()
+                  web.destroy()
                   super.onDestroy()
               }
           }
