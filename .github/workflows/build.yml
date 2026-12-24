@@ -36,7 +36,7 @@ jobs:
           android {
             namespace 'com.mixsongvibe.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 2; versionName '1.0' }
+            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 5; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -53,7 +53,7 @@ jobs:
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-            <application android:label="SongVibe" android:icon="@drawable/icon"
+            <application android:label="MiX Vibe" android:icon="@drawable/icon"
                 android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
                 <intent-filter>
@@ -115,8 +115,13 @@ jobs:
           package com.mixsongvibe.player
 
           import android.app.Activity
+          import android.widget.SeekBar
+          import android.widget.ImageButton
+          import android.view.Gravity
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.Color
+          import android.content.res.ColorStateList
           import org.json.JSONArray
-          import androidx.media3.common.Player
           import android.widget.TextView
           import android.webkit.WebViewClient
           import android.webkit.WebView
@@ -133,7 +138,6 @@ jobs:
           import androidx.media3.common.MediaMetadata
           import androidx.media3.session.MediaController
           import androidx.media3.session.SessionToken
-          import androidx.media3.ui.PlayerControlView
           import org.json.JSONObject
           import java.net.URL
           import kotlin.concurrent.thread
@@ -147,18 +151,46 @@ jobs:
                   super.onCreate(savedInstanceState)
                   web = WebView(this)
                   val now = TextView(this)
-                  now.setPadding(32, 16, 32, 0)
+                  now.setTextColor(Color.WHITE)
+                  now.textSize = 15f
                   now.maxLines = 1
-                  val controls = PlayerControlView(this)
-                  controls.showTimeoutMs = 0
+                  now.ellipsize = android.text.TextUtils.TruncateAt.END
+                  fun button(icon: Int): ImageButton {
+                      val b = ImageButton(this)
+                      b.setImageResource(icon)
+                      b.setBackgroundColor(Color.TRANSPARENT)
+                      b.imageTintList = ColorStateList.valueOf(Color.WHITE)
+                      return b
+                  }
+                  val prev = button(android.R.drawable.ic_media_previous)
+                  val toggle = button(android.R.drawable.ic_media_play)
+                  val next = button(android.R.drawable.ic_media_next)
+                  val dp = resources.displayMetrics.density
+                  fun px(v: Int) = (v * dp).toInt()
+                  val row = LinearLayout(this)
+                  row.gravity = Gravity.CENTER_VERTICAL
+                  row.addView(now, LinearLayout.LayoutParams(0, -2, 1f))
+                  for (b in listOf(prev, toggle, next)) row.addView(b, LinearLayout.LayoutParams(px(44), px(44)))
+                  val seek = SeekBar(this)
+                  seek.max = 1000
+                  val orange = ColorStateList.valueOf(Color.rgb(255, 90, 0))
+                  seek.progressTintList = orange
+                  seek.thumbTintList = orange
                   val bar = LinearLayout(this)
                   bar.orientation = LinearLayout.VERTICAL
                   bar.visibility = View.GONE
-                  bar.addView(now)
-                  bar.addView(controls)
+                  bar.setPadding(px(14), px(4), px(6), px(6))
+                  val shape = GradientDrawable()
+                  shape.setColor(Color.rgb(32, 12, 8))
+                  shape.cornerRadius = px(18).toFloat()
+                  shape.setStroke(px(1), Color.rgb(255, 90, 0))
+                  bar.background = shape
+                  bar.addView(row)
+                  bar.addView(seek, LinearLayout.LayoutParams(-1, px(24)))
                   val root = LinearLayout(this)
                   root.orientation = LinearLayout.VERTICAL
                   root.fitsSystemWindows = true
+                  root.setBackgroundColor(Color.BLACK)
                   root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
                   root.addView(bar, LinearLayout.LayoutParams(-1, -2))
                   setContentView(root)
@@ -179,42 +211,53 @@ jobs:
                   future.addListener({
                       val c = future.get()
                       player = c
-                      controls.player = c
-                      fun show() {
+                      prev.setOnClickListener { c.seekToPrevious() }
+                      next.setOnClickListener { c.seekToNext() }
+                      toggle.setOnClickListener { if (c.isPlaying) c.pause() else c.play() }
+                      seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {}
+                          override fun onStartTrackingTouch(s: SeekBar) {}
+                          override fun onStopTrackingTouch(s: SeekBar) {
+                              if (c.duration > 0) c.seekTo(c.duration * s.progress / 1000)
+                          }
+                      })
+                      fun tick() {
                           val title = c.currentMediaItem?.mediaMetadata?.title
                           bar.visibility = if (title == null) View.GONE else View.VISIBLE
-                          now.text = title
-                          controls.show()
+                          if (now.text.toString() != (title?.toString() ?: "")) now.text = title
+                          toggle.setImageResource(if (c.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+                          if (!seek.isPressed && c.duration > 0) seek.progress = (c.currentPosition * 1000 / c.duration).toInt()
+                          root.postDelayed({ tick() }, 500)
                       }
-                      c.addListener(object : Player.Listener {
-                          override fun onEvents(p: Player, events: Player.Events) = show()
-                      })
-                      show()
+                      tick()
                   }, { task -> runOnUiThread(task) })
 
-                  thread {
-                      try { feed = loadFeed() } catch (e: Exception) {}
-                      runOnUiThread { web.loadUrl("https://mixsongvibe.blogspot.com/") }
-                  }
+                  web.loadUrl("https://mixsongvibe.blogspot.com/")
+                  thread { try { loadFeed() } catch (e: Exception) {} }
               }
 
               private fun key(url: String) = Uri.parse(url).path ?: url
 
-              private fun loadFeed(): Map<String, String> {
-                  val json = URL("https://mixsongvibe.blogspot.com/feeds/posts/default?alt=json&max-results=150").readText()
-                  val entries = JSONObject(json).getJSONObject("feed").optJSONArray("entry") ?: return emptyMap()
+              private fun loadFeed() {
                   val link = Regex("""https?://[^"'<>\s]+\.(mp3|m4a)""", RegexOption.IGNORE_CASE)
                   val result = mutableMapOf<String, String>()
-                  for (i in 0 until entries.length()) {
-                      val post = entries.getJSONObject(i)
-                      val mp3 = link.find(post.optJSONObject("content")?.optString("\$t") ?: continue)?.value ?: continue
-                      val links = post.getJSONArray("link")
-                      for (j in 0 until links.length()) {
-                          val l = links.getJSONObject(j)
-                          if (l.optString("rel") == "alternate") result[key(l.getString("href"))] = mp3.replace("&amp;", "&")
+                  var start = 1
+                  while (true) {
+                      val json = URL("https://mixsongvibe.blogspot.com/feeds/posts/default?alt=json&max-results=150&start-index=$start").readText()
+                      val entries = JSONObject(json).getJSONObject("feed").optJSONArray("entry") ?: break
+                      if (entries.length() == 0) break
+                      for (i in 0 until entries.length()) {
+                          val post = entries.getJSONObject(i)
+                          val mp3 = link.find(post.optJSONObject("content")?.optString("\$t") ?: continue)?.value ?: continue
+                          val links = post.getJSONArray("link")
+                          for (j in 0 until links.length()) {
+                              val l = links.getJSONObject(j)
+                              if (l.optString("rel") == "alternate") result[key(l.getString("href"))] = mp3.replace("&amp;", "&")
+                          }
                       }
+                      feed = result.toMap()
+                      start += entries.length()
                   }
-                  return result
               }
 
               @JavascriptInterface
@@ -231,7 +274,7 @@ jobs:
                       items.add(MediaItem.Builder()
                           .setMediaId(src)
                           .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(src)).build())
-                          .setMediaMetadata(MediaMetadata.Builder().setTitle(song.optString("title")).setArtist("MiX SongVibe").build())
+                          .setMediaMetadata(MediaMetadata.Builder().setTitle(song.optString("title")).setArtist("MiX Vibe").build())
                           .build())
                   }
                   if (!found) Toast.makeText(this, "Is gaane ka MP3 link nahi mila", Toast.LENGTH_LONG).show()
