@@ -36,7 +36,7 @@ jobs:
           android {
             namespace 'com.mixsongvibe.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 9; versionName '1.0' }
+            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 10; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -171,8 +171,9 @@ jobs:
                           val id = c.currentMediaItem?.mediaId?.toIntOrNull()
                           if (id != null) {
                               val playing = c.playWhenReady && c.playbackState != 4
+                              val uri = JSONObject.quote(c.currentMediaItem?.requestMetadata?.mediaUri?.toString() ?: "")
                               val dur = if (c.duration > 0) c.duration / 1000.0 else 0.0
-                              web.evaluateJavascript("window.__appState&&window.__appState($id,$playing,${c.currentPosition / 1000.0},$dur)", null)
+                              web.evaluateJavascript("window.__appState&&window.__appState($id,$playing,${c.currentPosition / 1000.0},$dur,$uri)", null)
                           }
                           root.postDelayed({ tick() }, 1000)
                       }
@@ -208,15 +209,18 @@ jobs:
               }
 
               @JavascriptInterface
-              fun resumeFrom(json: String, index: Int, ms: Int) = runOnUiThread {
+              fun resumeFrom(json: String, index: Int, ms: Int) = runOnUiThread { start(json, index, ms.toLong(), 0) }
+
+              private fun start(json: String, index: Int, ms: Long, tries: Int) {
                   val p = player
-                  if (p != null && !p.isConnected) recreate()
-                  else if (p != null) {
-                      if (p.mediaItemCount == 0) load(json, index, ms.toLong())
+                  val ready = p != null && (p.mediaItemCount > 0 || load(json, index, ms))
+                  if (p != null && ready) {
                       if (p.playbackState == 1) p.prepare()
                       if (p.playbackState == 4) p.seekTo(0L)
                       p.play()
-                  }
+                  } else if (tries < 20) {
+                      web.postDelayed({ start(json, index, ms, tries + 1) }, 500)
+                  } else Toast.makeText(this, "Gaana load nahi hua", Toast.LENGTH_LONG).show()
               }
 
               @JavascriptInterface
