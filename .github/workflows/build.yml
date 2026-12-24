@@ -36,7 +36,7 @@ jobs:
           android {
             namespace 'com.mixsongvibe.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 6; versionName '1.0' }
+            defaultConfig { applicationId 'com.mixsongvibe.player'; minSdk 24; targetSdk 34; versionCode 8; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -138,6 +138,7 @@ jobs:
           class MainActivity : Activity() {
               private var player: MediaController? = null
               @Volatile private var feed = mapOf<String, String>()
+              @Volatile private var feedDone = false
               private lateinit var web: WebView
 
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -173,13 +174,13 @@ jobs:
                               val dur = if (c.duration > 0) c.duration / 1000.0 else 0.0
                               web.evaluateJavascript("window.__appState&&window.__appState($id,$playing,${c.currentPosition / 1000.0},$dur)", null)
                           }
-                          root.postDelayed({ tick() }, 500)
+                          root.postDelayed({ tick() }, 1000)
                       }
                       tick()
                   }, { task -> runOnUiThread(task) })
 
                   web.loadUrl("https://mixsongvibe.blogspot.com/")
-                  thread { try { loadFeed() } catch (e: Exception) {} }
+                  thread { try { loadFeed() } catch (e: Exception) {}; feedDone = true }
               }
 
               private fun key(url: String) = Uri.parse(url).path ?: url
@@ -217,23 +218,35 @@ jobs:
 
               @JavascriptInterface
               fun play(json: String, index: Int) = runOnUiThread {
+                  if (!load(json, index, 0L)) Toast.makeText(this, "Is gaane ka MP3 link nahi mila", Toast.LENGTH_LONG).show()
+                  else player?.play()
+              }
+
+              @JavascriptInterface
+              fun restore(json: String, index: Int, ms: Int) = runOnUiThread {
+                  if (feedDone && player?.mediaItemCount == 0) load(json, index, ms.toLong())
+              }
+
+              private fun load(json: String, index: Int, ms: Long): Boolean {
+                  val p = player ?: return false
                   val queue = JSONArray(json)
                   val items = mutableListOf<MediaItem>()
-                  var start = 0
-                  var found = false
+                  var start = -1
                   for (i in 0 until queue.length()) {
                       val song = queue.getJSONObject(i)
                       val src = song.optString("src").ifEmpty { feed[key(song.optString("url"))] ?: "" }
                       if (!src.startsWith("http")) continue
-                      if (i == index) { start = items.size; found = true }
+                      if (i == index) start = items.size
                       items.add(MediaItem.Builder()
                           .setMediaId(i.toString())
                           .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(src)).build())
                           .setMediaMetadata(MediaMetadata.Builder().setTitle(song.optString("title")).setArtist("MiX Vibe").build())
                           .build())
                   }
-                  if (!found) Toast.makeText(this, "Is gaane ka MP3 link nahi mila", Toast.LENGTH_LONG).show()
-                  else player?.run { setMediaItems(items, start, 0L); prepare(); play() }
+                  if (start < 0) return false
+                  p.setMediaItems(items, start, ms)
+                  p.prepare()
+                  return true
               }
 
               @Deprecated("Back par website me peeche, warna app background me")
